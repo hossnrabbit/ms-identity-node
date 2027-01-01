@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Only fixed scenario labels are retained as diagnostics.
+# Locked install plus every required scenario. tests.log and sample-results.txt go to RUNNER_TEMP.
 set -euo pipefail
-result="${RUNNER_TEMP:-/tmp}/sample-results.txt"
+out="${RUNNER_TEMP:-/tmp}"
+result="$out/sample-results.txt"
 trap 'rc=$?; echo "exit=$rc" >> "$result"; exit "$rc"' EXIT
 : > "$result"
 cd App
 npm ci --ignore-scripts --engine-strict --no-audit --no-fund
 node --check < bin/www
 echo "PASS locked install and entry point" >> "$result"
-npm test | grep -Fx -e 'PASS sign-in redirect' -e 'PASS callback and authenticated session' \
-    -e 'PASS delegated Graph profile (HTTP mock)' -e 'PASS logout invalidates session' >> "$result"
-test "$(sort -u "$result" | wc -l)" -eq 5
+npm test 2>&1 | tee "$out/tests.log"
+grep -Fx -e 'PASS sign-in redirect' -e 'PASS callback and authenticated session' \
+    -e 'PASS interaction required redirects to sign-in' -e 'PASS delegated Graph profile (HTTP mock)' \
+    -e 'PASS logout invalidates session' "$out/tests.log" >> "$result"
+test "$(sort -u "$result" | wc -l)" -eq 6

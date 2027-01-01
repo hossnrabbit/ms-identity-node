@@ -1,67 +1,148 @@
 import copy
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
+import agents
 import updater as u
 
 
-class PlannerTests(unittest.TestCase):
+def bump(version, step=1):
+    major, minor, patch_level = u.stable(version)
+    return f"{major}.{minor}.{patch_level + step}"
+
+
+class UpdaterTests(unittest.TestCase):
     def setUp(self):
-        self.meta = {"name": u.PACKAGE, "version": "2.7.0", "engines": {"node": ">=16"}}
+        self.manifest, self.lock, self.current = u.base()
 
-    def test_discovers_resolved_direct_version_only(self):
-        manifest, lock = u.read(u.MANIFEST), u.read(u.LOCK)
-        current = u.discover(manifest, lock)
-        self.assertEqual(current, lock["packages"]["node_modules/" + u.PACKAGE]["version"])
-        changed = copy.deepcopy(manifest)
-        changed["dependencies"][u.PACKAGE] = "*"
-        with self.assertRaises(ValueError):
-            u.discover(changed, lock)
-
-    def test_ready_current_and_overlap(self):
-        self.assertEqual(u.decision("2.6.2", self.meta, False), "ready")
-        self.assertEqual(u.decision("2.7.0", self.meta, False), "skip")
-        self.assertEqual(u.decision("2.6.2", self.meta, True), "skip")
-
-    def test_renamed_manifest_overlaps(self):
-        with patch.object(u, "cmd", side_effect=['[[{"number":42}]]',
-                '[[{"filename":"other","previous_filename":"App/package.json"}]]']):
-            self.assertTrue(u.overlap("owner/repo"))
-
-    def test_blocks_invalid_or_incompatible_candidate(self):
-        for field, value in (("engines", {"node": ">=20"}), ("engines", {}),
-                             ("version", "3.0.0-beta.1"), ("version", "1.0.0"), ("name", "other")):
-            with self.subTest(value=value), self.assertRaises((ValueError, KeyError)):
-                u.decision("2.6.2", {**self.meta, field: value}, False)
-
-    def test_candidate_rejects_unrelated_lock_edit(self):
-        manifest, lock = u.read(u.MANIFEST), u.read(u.LOCK)
-        originals = [copy.deepcopy(manifest), copy.deepcopy(lock)]
-        current = u.discover(manifest, lock)
-        latest = ".".join(map(str, (*u.stable(current)[:2], u.stable(current)[2] + 1)))
-        manifest["dependencies"][u.PACKAGE] = "^" + latest
+    def upgraded(self):
+        manifest, lock = copy.deepcopy(self.manifest), copy.deepcopy(self.lock)
+        target = {"version": bump(self.current), "integrity": "sha512-new"}
+        manifest["dependencies"][u.PACKAGE] = "^" + target["version"]
         lock["packages"][""]["dependencies"] = manifest["dependencies"]
-        package = lock["packages"]["node_modules/" + u.PACKAGE]
-        package["version"] = latest
-        plan = dict(status="ready", current=current, latest=latest, integrity=package["integrity"])
-        def verify():
-            with patch.object(u, "read", side_effect=[manifest, lock]), patch.object(u, "cmd", side_effect=[
-                    "\n".join(u.FILES), *(u.json.dumps(original) for original in originals)]):
-                u.validate(plan)
-        verify()
-        lock["packages"]["node_modules/express"]["version"] = latest
-        with self.assertRaisesRegex(ValueError, "unrelated lock change"):
-            verify()
+        lock["packages"]["node_modules/" + u.PACKAGE].update(target)
+        common = lock["packages"]["node_modules/" + u.COMMON]
+        target["common"] = {"version": common["version"], "integrity": common["integrity"]}
+        return target, manifest, lock
 
-    def test_release_must_document_all_supported_targets(self):
-        u.check_support_table("2.7.0", "| 2.x.x | Active development | 16, 18, 20 |")
-        for policy in ("missing", "| 2.x.x | Active | 18, 20 |", "| 2.x.x | Active | >=16 |"):
+    def test_inventory_covers_both_families_and_ignores_lookalikes(self):
+        found = u.inventory({
+            "a/package.json": '{"dependencies":{"@azure/msal-browser":"1","@azure/identity":"1"}}',
+            "b/b.csproj": '<PackageReference Include="Microsoft.Identity.Web.UI" />',
+            "c/pom.xml": "<artifactId>msal4j</artifactId>",
+            "d/requirements.txt": "flask\nmsal==1.0\nmsal-extensions-lookalike",
+            "e/go.mod": "require example.com/other v1.0.0"})
+        self.assertEqual(found, {"a/package.json": ["@azure/msal-browser"], "b/b.csproj": ["Microsoft.Identity.Web.UI"],
+                                 "c/pom.xml": ["msal4j"], "d/requirements.txt": ["msal"]})
+
+    def test_discover_rejects_drift_and_open_ranges(self):
+        for spec in ("*", "^0.0.1"):
+            manifest, lock = copy.deepcopy(self.manifest), copy.deepcopy(self.lock)
+            manifest["dependencies"][u.PACKAGE] = spec
+            lock["packages"][""]["dependencies"] = manifest["dependencies"]
+            with self.subTest(spec), self.assertRaises(ValueError):
+                u.discover(manifest, lock)
+
+    def test_support_needs_engine_floor_and_every_tested_runtime(self):
+        table = "| 7.x | Active development | 20, 22, 24 |"
+        self.assertTrue(u.supports("7.2.4", ">=20", table))
+        self.assertFalse(u.supports("7.2.4", ">=22", table))
+        self.assertFalse(u.supports("7.2.4", ">=20", table.replace("20, ", "")))
+        self.assertFalse(u.supports("8.0.0", ">=20", table))
+
+    def test_candidates_pass_over_unreleased_and_keep_one_earlier_upgrade(self):
+        versions = ["1.0.0", "2.0.0", "2.1.0", "2.2.0", "2.3.0-beta.1", "2.3.0", "3.0.0"]
+        def npm(*args, **_):
+            value = {"latest": "2.3.0"} if "dist-tags" in args else versions
+            return unittest.mock.Mock(stdout=json.dumps(value))
+        def release(name, version):
+            return None if version == "2.3.0" else {"version": version, "engines": ">=20", "commit": "c", "dependencies": {u.COMMON: "1.0.0"}}
+        with patch.object(u, "npm", npm), patch.object(u, "release", release), patch.object(u, "source_file", return_value=""), \
+                patch.object(u, "supports", return_value=True):
+            verified, skipped = u.candidates("2.0.0")
+            self.assertEqual([v["version"] for v in verified], ["2.2.0", "2.1.0"])
+            self.assertEqual(list(skipped), ["2.3.0"])
+            self.assertEqual(u.candidates("2.3.0"), ([], {}))
+
+    def test_release_source_is_the_tag_or_its_direct_child(self):
+        meta = {"name": u.PACKAGE, "version": "7.0.1", "engines": {"node": ">=20"}, "dependencies": {},
+                "dist": {"integrity": "sha512-" + "A" * 86 + "=="}}
+        published = {"tag_name": "msal-node-v7.0.1", "draft": False, "prerelease": False, "published_at": "t", "html_url": "r"}
+        def run(parents):
+            api = lambda path, *_: {"sha": "tag"} if path.endswith("-v7.0.1") else [{"sha": "stamp", "parents": parents}]
+            source = lambda path, ref: json.dumps({**meta, "version": "7.0.1" if ref == "stamp" else "7.0.0"})
+            with patch.object(u, "npm", return_value=unittest.mock.Mock(stdout=json.dumps(meta))), \
+                    patch.object(u.subprocess, "run", return_value=unittest.mock.Mock(returncode=0, stdout=json.dumps(published))), \
+                    patch.object(u, "api", api), patch.object(u, "source_file", source):
+                return u.release(u.PACKAGE, "7.0.1")
+        self.assertEqual(run([{"sha": "tag"}])["commit"], "stamp")
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            run([{"sha": "tag"}, {"sha": "unrelated"}])
+
+    def test_only_prs_that_raise_msal_overlap(self):
+        self.assertFalse(u.raises_msal(self.lock, self.manifest, self.lock))
+        _, manifest, lock = self.upgraded()
+        self.assertTrue(u.raises_msal(self.lock, manifest, lock))
+        transitive = copy.deepcopy(self.lock)
+        common = transitive["packages"]["node_modules/" + u.COMMON]
+        common["version"] = bump(common["version"])
+        self.assertTrue(u.raises_msal(self.lock, self.manifest, transitive))
+
+    def test_audit_blocks_new_worsened_and_missing_evidence(self):
+        before = {"a: 1": 2, "b: 2": 3}
+        self.assertEqual(u.worsened(before, {"a: 1": 2}), [])
+        self.assertEqual(u.worsened(before, {"a: 1": 3, "c: 3": 0}), ["a: 1", "c: 3"])
+        for raw in ('{"error":{"code":"ENOAUDIT"}}', '{"auditReportVersion":2}'):
+            with self.assertRaises((ValueError, KeyError)):
+                u.findings(raw, 1)
+
+    def test_candidate_is_limited_to_the_msal_closure(self):
+        target, manifest, lock = self.upgraded()
+        before = (self.manifest, self.lock)
+        u.validate(target, before, manifest, lock)
+        with self.assertRaisesRegex(ValueError, "not an upgrade"):
+            u.validate({**target, "version": self.current}, before, manifest, lock)
+        for change in (lambda m, l: l["packages"]["node_modules/express"].update(version="9.9.9"),
+                       lambda m, l: m["scripts"].update(test="true"),
+                       lambda m, l: l["packages"]["node_modules/" + u.PACKAGE].update(integrity="sha512-other"),
+                       lambda m, l: l["packages"]["node_modules/" + u.PACKAGE].update(resolved="https://example.com/x.tgz")):
+            bad = copy.deepcopy(manifest), copy.deepcopy(lock)
+            change(*bad)
             with self.assertRaises(ValueError):
-                u.check_support_table("2.7.0", policy)
+                u.validate(target, before, *bad)
+
+    def test_edits_stay_inside_the_plan_and_sample_source(self):
+        sources = {"App/app.js": "one two two", "App/fetch.js": "x"}
+        def run(path, before, planned=None):
+            return u.edited({"changes": [{"path": planned or path, "reason": "r"}],
+                             "edits": [{"path": path, "before": before, "after": "new"}]}, sources)
+        self.assertEqual(run("App/app.js", "one"), {"App/app.js": "new two two"})
+        for args in (("App/app.js", "two"), ("App/app.js", "absent"), ("App/fetch.js", "x", "App/app.js"),
+                     ("App/test/session.js", "x"), ("App/../maintenance/updater.py", "x")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                run(*args)
+
+    def test_repair_keeps_passing_edits_and_requires_a_change_after_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            (folder / "evidence").mkdir()
+            (folder / "plan.json").write_text('{"base": "b"}')
+            (folder / "previous.json").write_text("kept")
+            status, out = folder / "evidence" / "status.txt", folder / "out.json"
+            status.write_text("pass")
+            agents.repair(folder, folder / "evidence", out, folder / "previous.json")
+            self.assertEqual(out.read_text(), "kept")
+            status.write_text("fail")
+            def ask(cli, context, role, task, accept):
+                answer = {"changes": []}
+                accept(answer)
+                return answer
+            with patch.object(agents, "install"), patch.object(agents, "ask", ask), self.assertRaisesRegex(ValueError, "must change"):
+                agents.repair(folder, folder / "evidence", out)
 
 
 if __name__ == "__main__":
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(PlannerTests)
-    if not suite.countTestCases():
-        raise SystemExit("Required planner tests missing")
-    raise SystemExit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+    unittest.main()
