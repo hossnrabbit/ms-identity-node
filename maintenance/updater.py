@@ -24,6 +24,10 @@ IDENTITY = re.compile(r"@azure/msal-[\w-]+|Microsoft\.Identity\.(?:Client|Web)\b
 SEVERITIES = ["info", "low", "moderate", "high", "critical"]
 
 
+class Unverified(ValueError):
+    """A release whose own evidence is inconsistent. It is passed over, never proposed."""
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -107,7 +111,7 @@ def release(name, version):
             return dict(version=version, integrity=meta["dist"]["integrity"], engines=meta["engines"]["node"],
                         dependencies=meta.get("dependencies", {}), release=published["html_url"], commit=sha,
                         source=f"https://github.com/{SOURCE}/blob/{sha}/{path}")
-    raise ValueError(f"release, source and registry disagree for {tag}")
+    raise Unverified(f"release, source and registry disagree for {tag}")
 
 
 def supports(version, engines, table):
@@ -123,17 +127,22 @@ def candidates(current):
     versions = json.loads(npm("view", PACKAGE, "versions", "--json", check=True).stdout)
     newer = sorted((v for v in versions if re.fullmatch(r"\d+\.\d+\.\d+", v) and
                     stable(current) < stable(v) <= stable(latest)), key=stable, reverse=True)
-    verified, skipped = [], {}
+    verified, skipped, policy = [], {}, None
     for version in newer[:30]:
-        found = release(PACKAGE, version)
-        if not found:
-            skipped[version] = "no published GitHub release"
-        elif not supports(version, found["engines"], source_file("lib/msal-node/README.md", found["commit"])):
-            skipped[version] = f"does not support every tested Node version {sorted(RUNTIMES)}"
-        else:
+        try:
+            found = release(PACKAGE, version)
+            if not found:
+                raise Unverified("no published GitHub release")
+            # The newest release carries the current support policy for every major version.
+            policy = policy or source_file("lib/msal-node/README.md", found["commit"])
+            if not supports(version, found["engines"], policy):
+                raise Unverified(f"does not support every tested Node version {sorted(RUNTIMES)}")
             found["common"] = release(COMMON, found["dependencies"][COMMON])
-            require(found["common"], f"no release for the {COMMON} version required by {version}")
+            if not found["common"]:
+                raise Unverified(f"no release for the {COMMON} version it requires")
             verified.append(found)
+        except Unverified as reason:
+            skipped[version] = str(reason)
         if len(verified) == 2:
             break
     return verified, skipped

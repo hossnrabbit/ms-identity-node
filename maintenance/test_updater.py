@@ -54,17 +54,20 @@ class UpdaterTests(unittest.TestCase):
         self.assertFalse(u.supports("8.0.0", ">=20", table))
 
     def test_candidates_pass_over_unreleased_and_keep_one_earlier_upgrade(self):
-        versions = ["1.0.0", "2.0.0", "2.1.0", "2.2.0", "2.3.0-beta.1", "2.3.0", "3.0.0"]
+        versions = ["1.0.0", "2.0.0", "2.1.0", "2.2.0", "2.2.1", "2.3.0-beta.1", "2.3.0", "3.0.0"]
         def npm(*args, **_):
             value = {"latest": "2.3.0"} if "dist-tags" in args else versions
             return unittest.mock.Mock(stdout=json.dumps(value))
         def release(name, version):
-            return None if version == "2.3.0" else {"version": version, "engines": ">=20", "commit": "c", "dependencies": {u.COMMON: "1.0.0"}}
-        with patch.object(u, "npm", npm), patch.object(u, "release", release), patch.object(u, "source_file", return_value=""), \
-                patch.object(u, "supports", return_value=True):
+            if version == "2.2.1":
+                raise u.Unverified("disagree")
+            return None if version == "2.3.0" else {"version": version, "engines": ">=20", "commit": version, "dependencies": {u.COMMON: "1.0.0"}}
+        # Only the newest release documents the support policy.
+        readme = lambda path, commit: "| 2.x.x | Active | 20, 22, 24 |" if commit == "2.2.0" else ""
+        with patch.object(u, "npm", npm), patch.object(u, "release", release), patch.object(u, "source_file", readme):
             verified, skipped = u.candidates("2.0.0")
             self.assertEqual([v["version"] for v in verified], ["2.2.0", "2.1.0"])
-            self.assertEqual(list(skipped), ["2.3.0"])
+            self.assertEqual(list(skipped), ["2.3.0", "2.2.1"])
             self.assertEqual(u.candidates("2.3.0"), ([], {}))
 
     def test_release_source_is_the_tag_or_its_direct_child(self):
