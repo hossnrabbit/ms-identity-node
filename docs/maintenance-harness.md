@@ -13,7 +13,7 @@ for the updater to be extended.
 |---|---|---|
 | `plan` | Finds newer stable versions whose npm metadata, GitHub release and source agree, and whose support table covers every tested Node version. An AI planner proposes one. npm resolves the lockfile. | Read-only token, Copilot |
 | `infer` | Tests the dependency-only change. An AI planner reads the results, SDK types and migration guides and decides which files must change. A separate AI implementer writes those edits. | Tests: none. AI: Copilot |
-| `repair` | Tests the result. If it fails, the two AI roles get one more attempt. | Same |
+| `repair` | Tests the result. If it fails, the two AI roles get one more attempt. They may drop the edits only if the dependency-only change had passed. | Same |
 | `validate` | Rebuilds the candidate from the exact base on Node 20, 22 and 24, limits its scope, runs the tests, reproduces the lockfile and compares production advisories. | Read-only token |
 | `publish` | Requires the tree that passed, rechecks the base and open PRs, and opens the PR. Installs and runs nothing from npm. | GitHub App |
 

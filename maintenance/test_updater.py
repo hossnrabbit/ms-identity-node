@@ -132,23 +132,29 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(u.plain("Node >=20 <25 and ^9.0.0; ask @team, see [x](https://evil.test) #1"),
                          "Node >=20 &lt;25 and ^9.0.0; ask team, see x(evil.test) 1")
 
-    def test_repair_keeps_passing_edits_and_requires_a_change_after_failure(self):
+    def test_repair_keeps_passing_edits_and_may_only_drop_edits_the_upgrade_did_not_need(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             (folder / "evidence").mkdir()
             (folder / "plan.json").write_text('{"base": "b"}')
-            (folder / "previous.json").write_text("kept")
+            previous = folder / "previous.json"
+            previous.write_text('{"upgradeOnly": "pass"}')
             status, out = folder / "evidence" / "status.txt", folder / "out.json"
             status.write_text("pass")
-            agents.repair(folder, folder / "evidence", out, folder / "previous.json")
-            self.assertEqual(out.read_text(), "kept")
+            agents.repair(folder, folder / "evidence", out, previous)
+            self.assertEqual(out.read_text(), previous.read_text())
             status.write_text("fail")
             def ask(cli, context, role, task, accept):
                 answer = {"changes": []}
                 accept(answer)
                 return answer
-            with patch.object(agents, "install"), patch.object(agents, "ask", ask), self.assertRaisesRegex(ValueError, "must change"):
-                agents.repair(folder, folder / "evidence", out)
+            with patch.object(agents, "install"), patch.object(agents, "ask", ask):
+                agents.repair(folder, folder / "evidence", out, previous)
+                self.assertEqual(json.loads(out.read_text())["edits"], [])
+                previous.write_text('{"upgradeOnly": "fail"}')
+                for args in ((), (previous,)):
+                    with self.assertRaisesRegex(ValueError, "must change"):
+                        agents.repair(folder, folder / "evidence", out, *args)
 
 
 if __name__ == "__main__":
