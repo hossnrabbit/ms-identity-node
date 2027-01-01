@@ -37,7 +37,7 @@ jobs:
           jq -r 'if .status == "skip" then "Skipped: \(.reason)" else "Proposed \(.current) → \(.target.version)" end' "$plan" >> "$GITHUB_STEP_SUMMARY"
           echo "status=$(jq -er .status "$plan")" >> "$GITHUB_OUTPUT"
       - if: steps.plan.outputs.status == 'update'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with: {name: candidate, path: '${{ runner.temp }}/candidate', if-no-files-found: error, retention-days: 14}
 
   # The first pass tests the dependency-only change. The second pass is the single repair attempt.
@@ -68,9 +68,9 @@ jobs:
         with: {persist-credentials: false}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with: {node-version: '${{ matrix.node }}', package-manager-cache: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: candidate, path: '${{ runner.temp }}/candidate'}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: edits-2, path: '${{ runner.temp }}/edits'}
       - id: apply
         name: Recreate the candidate within the allowed scope
@@ -91,9 +91,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: candidate, path: '${{ runner.temp }}/candidate'}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: {name: edits-2, path: '${{ runner.temp }}/edits'}
       # Nothing from npm or the candidate is installed or executed in this job.
       - name: Require the exact validated tree

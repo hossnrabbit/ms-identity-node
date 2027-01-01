@@ -128,6 +128,10 @@ class UpdaterTests(unittest.TestCase):
             with self.subTest(args), self.assertRaises(ValueError):
                 run(*args)
 
+    def test_ai_prose_keeps_ranges_but_cannot_link_or_mention(self):
+        self.assertEqual(u.plain("Node >=20 <25 and ^9.0.0; ask @team, see [x](https://evil.test) #1"),
+                         "Node >=20 &lt;25 and ^9.0.0; ask team, see x(evil.test) 1")
+
     def test_repair_keeps_passing_edits_and_requires_a_change_after_failure(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
