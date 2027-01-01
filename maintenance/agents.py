@@ -115,19 +115,23 @@ def repair(candidate, evidence, out, previous=None):
         (context / path).write_text(text, encoding="utf-8")
     for path in [*evidence.iterdir(), *candidate.glob("*-migration.md"), candidate / "plan.json"]:
         shutil.copy(path, context)
-    task = REPAIR
+    task, upgrade_only = REPAIR, status
     if previous:
+        upgrade_only = json.loads(Path(previous).read_text(encoding="utf-8"))["upgradeOnly"]
         shutil.copyfile(previous, context / "previous-attempt.json")
         task += ("previous-attempt.json was applied to App/ before this failing run; App/ here is the original source. Diagnose what "
                  "still fails and give a complete replacement. ")
+        if upgrade_only == "pass":
+            task += "The same tests passed with the upgrade alone, so the previous edits caused this failure and may be unnecessary. "
     cli = install()
 
     def accept_plan(answer):
-        u.require(u.planned(answer["changes"], source) or status == "pass", "the tests fail, so some source must change")
+        u.require(u.planned(answer["changes"], source) or upgrade_only == "pass", "the tests fail, so some source must change")
 
     changes = ask(cli, context, "compatibility planner", task + "Decide which sample files must change for this upgrade. Include a "
-                  "file only if a test failure, or a documented change to an API that file really uses, requires it. No cleanups or "
-                  "optional improvements; keep security checks. Return {\"changes\":[{\"path\":\"App/...\",\"reason\":\"cause and "
+                  "file only if a test failure, or a documented change to an API that file really uses, requires it. Before relying on a "
+                  "documented change, trace the values this sample actually sends and receives, and exclude it if they never trigger "
+                  "the new behavior. No cleanups or optional improvements; keep security checks. Return {\"changes\":[{\"path\":\"App/...\",\"reason\":\"cause and "
                   "intended behavior\"}]}, with an empty list when nothing must change.", accept_plan)["changes"]
     edits = []
     if changes:
@@ -136,7 +140,7 @@ def repair(candidate, evidence, out, previous=None):
                     "smallest correct edits to every planned file and nothing else. Return {\"edits\":[{\"path\":\"planned path\","
                     "\"before\":\"exact text occurring once in the file\",\"after\":\"replacement\"}]}.",
                     lambda answer: u.edited(dict(changes=changes, edits=answer["edits"]), source))["edits"]
-    Path(out).write_text(json.dumps(dict(base=target["base"], changes=changes, edits=edits), indent=2), encoding="utf-8")
+    Path(out).write_text(json.dumps(dict(base=target["base"], upgradeOnly=upgrade_only, changes=changes, edits=edits), indent=2), encoding="utf-8")
     print(f"Planner selected {len(changes)} files; implementer returned {len(edits)} edits.")
 
 

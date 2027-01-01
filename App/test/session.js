@@ -13,10 +13,12 @@ const TENANT = '11111111-1111-1111-1111-111111111111';
 const USER = '22222222-2222-2222-2222-222222222222';
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-function tokenResponse({ grant_type, client_id }, authority) {
+function tokenResponse({ grant_type, client_id }, authority, nonce) {
     const now = Math.floor(Date.now() / 1000);
     const claims = { aud: client_id, iss: `${authority}/v2.0`, iat: now, nbf: now, exp: now + 3600,
         oid: USER, sub: 'mock-sub', tid: TENANT, preferred_username: 'mock-user', name: 'Mock User', ver: '2.0' };
+    // Like Entra, return the nonce only if the authorization request sent one.
+    if (nonce && grant_type === 'authorization_code') claims.nonce = nonce;
     return {
         token_type: 'Bearer', scope: 'openid profile offline_access' + (grant_type === 'refresh_token' ? ' User.Read' : ''), expires_in: 3600, ext_expires_in: 3600,
         access_token: `offline-${grant_type}`, refresh_token: 'offline-refresh',
@@ -55,6 +57,7 @@ async function run() {
         });
         const tokenRequests = [];
         let interactionRequired = false;
+        let nonce;
         provider.msalConfig.system.networkClient = {
             sendGetRequestAsync: async url => { throw new Error(`Unexpected GET ${url}`); },
             sendPostRequestAsync: async (url, { body }) => {
@@ -63,7 +66,7 @@ async function run() {
                 tokenRequests.push(form);
                 if (interactionRequired) return { status: 400, headers: {}, body: {
                     error: 'invalid_grant', suberror: 'consent_required', error_description: 'offline consent required' } };
-                return { status: 200, headers: {}, body: tokenResponse(form, authority) };
+                return { status: 200, headers: {}, body: tokenResponse(form, authority, nonce) };
             }
         };
         app = http.createServer(require('../app'));
@@ -77,6 +80,7 @@ async function run() {
             assert.equal(response.status, 302);
             const url = new URL(response.headers.location);
             assert.equal(url.origin + url.pathname, `${authority}/oauth2/v2.0/authorize`);
+            nonce = url.searchParams.get('nonce');
             return Object.fromEntries(url.searchParams);
         };
         redirect(await axios.get('/users/profile'), '/auth/signin');
