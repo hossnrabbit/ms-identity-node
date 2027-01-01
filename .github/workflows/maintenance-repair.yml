@@ -1,0 +1,72 @@
+name: Diagnose and repair an MSAL update
+on:
+  workflow_call:
+    inputs:
+      edits: {type: string, required: true}
+      previous: {type: string, default: ''}
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  # Runs package and sample code, so it holds no AI or publisher credential.
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with: {node-version: 22, package-manager-cache: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: candidate, path: '${{ runner.temp }}/candidate'}
+      - if: inputs.previous != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: '${{ inputs.previous }}', path: '${{ runner.temp }}/previous'}
+      - name: Test the candidate and collect SDK evidence
+        env:
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          edits=()
+          if [[ -n "$PREVIOUS" ]]; then edits=("$RUNNER_TEMP/previous/edits.json"); fi
+          python maintenance/updater.py apply "$RUNNER_TEMP/candidate" "${edits[@]}"
+          evidence="$RUNNER_TEMP/evidence"
+          mkdir "$evidence"
+          status=pass
+          bash maintenance/check.sh || status=fail
+          grep -qx 'PASS locked install and entry point' "$RUNNER_TEMP/sample-results.txt"
+          echo "$status" | tee "$evidence/status.txt"
+          tail -c 20000 "$RUNNER_TEMP/tests.log" > "$evidence/tests.log"
+          find App/node_modules/@azure/msal-{node,common} -name '*.d.ts' -printf '\n// %P\n' -exec cat {} \; > "$evidence/sdk-types.txt"
+          test -s "$evidence/sdk-types.txt"
+          echo "Dependency$([[ -n "$PREVIOUS" ]] && echo ' and source') change: tests $status" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: 'evidence-${{ inputs.edits }}', path: '${{ runner.temp }}/evidence', if-no-files-found: error, retention-days: 14}
+  # Never runs package or sample code; agents can only read a scratch folder.
+  agents:
+    needs: diagnose
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: {contents: read, copilot-requests: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: candidate, path: '${{ runner.temp }}/candidate'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: 'evidence-${{ inputs.edits }}', path: '${{ runner.temp }}/evidence'}
+      - if: inputs.previous != ''
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: {name: '${{ inputs.previous }}', path: '${{ runner.temp }}/previous'}
+      - name: AI planner, then separate AI implementer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          previous=()
+          if [[ -n "$PREVIOUS" ]]; then previous=("$RUNNER_TEMP/previous/edits.json"); fi
+          python maintenance/agents.py repair "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/edits.json" "${previous[@]}"
+          jq . "$RUNNER_TEMP/edits.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: {name: '${{ inputs.edits }}', path: '${{ runner.temp }}/edits.json', if-no-files-found: error, retention-days: 14}
