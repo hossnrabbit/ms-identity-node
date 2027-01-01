@@ -333,8 +333,9 @@ def apply(folder, edits=None):
 
 
 def plain(text):
-    """AI-written prose goes into a PR body; strip anything that could mention, link or format."""
-    return re.sub(r"[^\w .,;:()'/=-]", "", " ".join(text.split()))[:600]
+    """AI-written prose goes into a PR body; strip anything that could mention, link or format, but keep version ranges."""
+    text = re.sub(r"\w*://|www\.", "", " ".join(text.split()))
+    return re.sub(r"[^\w .,;:()'/=<>^~-]", "", text)[:600].replace("<", "&lt;")
 
 
 def describe(plan, record, run):
